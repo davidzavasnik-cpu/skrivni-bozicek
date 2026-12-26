@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kdo je tvoj skrivni Božiček?</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#10163a;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:3vmin}
+h1{color:#ffd45c;font-size:clamp(1.6rem,4.5vw,3.5rem);margin:.4em 0}
+p{font-size:clamp(1rem,2vw,1.6rem);margin:.5em auto;max-width:40em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(42vw,13em),1fr));gap:1.4vmin;margin:3vmin auto;max-width:1400px}
+button{font:inherit;font-size:clamp(1rem,2.2vw,1.8rem);color:#fff;background:#202a6b;border:2px solid #7f8cff;border-radius:999px;padding:.6em 1.2em;cursor:pointer}
+button:hover,button:focus-visible{background:#34429c}
+button.gold{background:#ffd45c;color:#10163a;border-color:#ffd45c;font-weight:700}
+button.small{font-size:1rem;background:none;opacity:.75;margin:.3em}
+button:disabled{opacity:.3;cursor:default}
+.qr{display:inline-block;background:#fff;padding:16px;border-radius:12px}
+.row{display:flex;gap:1em;align-items:center;max-width:900px;margin:.4em auto;font-size:1.6rem}
+.row span{width:9em;text-align:right}.row i{height:1.1em;background:#ffd45c;border-radius:6px}
+.qr{cursor:pointer}
+.list{list-style:none;padding:0;max-width:22em;margin:1em auto;font-size:clamp(1.1rem,2vw,1.7rem)}
+.list li{display:flex;justify-content:space-between;align-items:center;gap:1em;padding:.2em 0}
+.tick{color:#3ddc6b;font-weight:800}
+.over{position:fixed;inset:0;background:#10163af7;overflow:auto;padding:3vmin}
+.cols{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:6vmin}
+textarea{width:min(100%,28em);height:14em;font-size:1.1rem;padding:.8em;border-radius:12px}
+.err{color:#ff9d9d;min-height:1.4em}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="config.js"></script>
+<script src="qrcode.min.js"></script>
+<script>
+const KEY='santa-glas-v1';
+let S={names:[],pairs:{},played:[],revealed:[],phase:'setup',current:null,halved:false,hidden:[],answer:false,missed:null,asked:false,poll:null};
+try{const v=JSON.parse(localStorage.getItem(KEY));if(v&&v.names)S=v}catch(e){}
+const app=document.getElementById('app');
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const rand=a=>a[Math.floor(Math.random()*a.length)];
+const shuffle=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+function el(tag,text,parent=app,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;parent.appendChild(e);return e}
+function btn(text,fn,parent=app,cls){const b=el('button',text,parent,cls);b.onclick=fn;return b}
+const grid=()=>el('div',null,app,'grid');
+function go(change){Object.assign(S,change);save();render()}
+// two taps, so a stray click cannot wipe anything
+function sure(label,fn){let armed=false;const b=btn(label,()=>{if(armed)return fn();armed=true;b.textContent='Tapni še enkrat za potrditev'},app,'small')}
+const fresh=()=>({played:[],revealed:[],current:null,halved:false,hidden:[],answer:false,missed:null,asked:false,poll:null});
+let picking=null,msg='';
+const ready=DB_URL.startsWith('https://');
+let voting=null;
+async function db(p,method='GET',body){const r=await fetch(DB_URL+'/games/'+S.pin+'/'+p+'.json',{method,body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw new Error(r.status);return r.json()}
+const keyOf=n=>Array.from(new TextEncoder().encode(n.trim().toLowerCase()),b=>b.toString(16).padStart(2,'0')).join('');
+const getVoters=async()=>(await db('voters'))||{};
+async function lobby(){
+  if(!S.pin)S.pin=String(1000+Math.floor(Math.random()*9000));
+  try{await db('names','PUT',S.names)}catch(e){alert('Ni povezave z bazo.');return}
+  go({phase:'lobby'});
+}
+const link=()=>new URL('vote.html?pin='+S.pin,location.href).href;
+function qr(parent){
+  const q=el('div',null,parent,'qr');
+  if(window.QRCode)new QRCode(q,{text:link(),width:300,height:300});
+  const hint=el('p','Klikni kodo za kopiranje',parent);
+  q.onclick=async()=>{try{await navigator.clipboard.writeText(link());hint.textContent='Povezava kopirana';setTimeout(()=>hint.textContent='Klikni kodo za kopiranje',2000)}catch(e){prompt('Povezava:',link())}};
+}
+function panel(title,fill){
+  const o=el('div',null,document.body,'over');el('h1',title,o);const body=el('div',null,o);
+  let open=true;btn('Zapri',()=>{open=false;o.remove()},o,'gold');
+  fill(body,()=>open);
+}
+const join=()=>panel('Pridruži se',body=>qr(body));
+function manage(){
+  panel('Glasovalci',(body,isOpen)=>{
+    let armed=null,last='';
+    const draw=async()=>{
+      if(!isOpen())return;
+      try{
+        const v=await getVoters(),sig=JSON.stringify([v,armed]);
+        if(sig!==last){last=sig;body.textContent='';
+          if(!Object.keys(v).length)el('p','Ni še glasovalcev.',body);
+          const ul=el('ul',null,body,'list');
+          Object.entries(v).forEach(([k,x])=>{const li=el('li',null,ul);el('span',x.name,li);
+            btn(armed===k?'Odstranim?':'✕',async()=>{if(armed!==k){armed=k}else{armed=null;try{await db('voters/'+k,'DELETE')}catch(e){alert('Ni povezave z bazo.')}}},li,'small')});
+        }
+      }catch(e){}
+      setTimeout(draw,500);
+    };
+    draw();
+  });
+}
+async function ask(options){
+  const v=voting={id:Date.now(),options,player:S.current,left:30,paused:false,voters:{},votes:{}};
+  const publish=open=>db('round','PUT',{id:v.id,open,player:v.player,options,paused:v.paused,left:Math.ceil(v.left)});
+  try{await publish(true)}catch(e){voting=null;alert('Ni povezave z glasovanjem.');return}
+  go({asked:true,poll:null});
+  let last=Date.now(),sent='30false';
+  const eligible=()=>Object.keys(v.voters).filter(k=>k!==keyOf(v.player));
+  const step=async()=>{
+    const now=Date.now();if(!v.paused)v.left=Math.max(0,v.left-(now-last)/1000);last=now;
+    try{
+      [v.voters,v.votes]=await Promise.all([getVoters(),db('votes/'+v.id).then(x=>x||{})]);
+      const sig=Math.ceil(v.left)+''+v.paused;
+      if(sig!==sent){await publish(true);sent=sig}
+    }catch(e){}
+    paint();
+    const all=eligible().length>0&&eligible().every(k=>k in v.votes);
+    if(v.paused||(v.left>0&&!all))return setTimeout(step,400);
+    const count=Object.fromEntries(options.map(n=>[n,0]));
+    try{await publish(false);await new Promise(r=>setTimeout(r,800));
+      v.voters=await getVoters();const votes=(await db('votes/'+v.id))||{};
+      eligible().forEach(k=>{if(votes[k] in count)count[votes[k]]++})}catch(e){alert('Rezultatov ni bilo mogoče prebrati.')}
+    voting=null;go({poll:count});
+  };
+  step();
+}
+// updates the countdown screen without rebuilding its buttons
+function paint(){
+  const t=document.getElementById('t'),ul=document.getElementById('who');if(!t||!voting)return;
+  t.textContent=Math.ceil(voting.left);ul.textContent='';
+  Object.entries(voting.voters).forEach(([k,x])=>{const li=el('li',null,ul);el('span',x.name,li);
+    if(k===keyOf(voting.player))el('small','ne glasuje',li);else el('span',k in voting.votes?'✓':'…',li,k in voting.votes?'tick':'')});
+}
+function turn(name){go({phase:'turn',current:name,halved:false,hidden:[],answer:false,missed:null,asked:false,poll:null})}
+function reveal(){const santa=S.pairs[S.current];go({answer:true,played:[...S.played,S.current],revealed:[...S.revealed,santa]})}
+function next(){
+  const santa=S.pairs[S.current];
+  if(!S.played.includes(santa))return turn(santa);
+  const left=S.names.filter(n=>!S.played.includes(n));
+  if(!left.length)return go({phase:'end'});
+  go({phase:'jump',current:rand(left)});
+}
+function render(){
+  app.textContent='';
+  if(S.phase==='setup'){
+    el('h1','Kdo je tvoj skrivni Božiček?');
+    el('p','Vpiši imena vseh, vsako v svojo vrstico.');
+    const t=el('textarea');t.value=S.names.join('\n');t.setAttribute('aria-label','Imena, vsako v svojo vrstico');
+    el('div');const err=el('p','',app,'err');
+    btn('Naprej',()=>{
+      const names=[...new Set(t.value.split('\n').map(n=>n.trim()).filter(Boolean))];
+      if(names.length<3){err.textContent='Dodaj vsaj 3 različna imena.';return}
+      go({names,pairs:{},phase:'entry',...fresh()});
+    },app,'gold');
+  }else if(S.phase==='entry'){
+    if(picking){
+      el('h1',picking+', komu daješ darilo?');
+      el('p',msg,app,'err');
+      const g=grid();
+      S.names.filter(n=>n!==picking).forEach(n=>btn(n,()=>{
+        const taken=Object.entries(S.pairs).some(([to,s])=>to===n&&s!==picking);
+        if(taken){msg='To ime je nekdo že vpisal. Preveri svoj listek.';return render()}
+        for(const to in S.pairs)if(S.pairs[to]===picking)delete S.pairs[to];
+        S.pairs[n]=picking;picking=null;msg='';go({});
+      },g));
+      btn('Nazaj',()=>{picking=null;msg='';render()},app,'small');
+    }else{
+      el('h1','Tajni vnos');
+      el('p','Tega NE kažite na TV. Eden po eden: najprej tapni svoje ime, nato osebo, ki ji daješ darilo.');
+      const g=grid(),done=Object.values(S.pairs);
+      S.names.forEach(n=>btn((done.includes(n)?'✓ ':'')+n,()=>{picking=n;render()},g));
+      if(done.length===S.names.length){
+        el('p','Vsi so vpisani. Zdaj povežite TV.');
+        btn('Naprej',()=>ready?lobby():turn(rand(S.names)),app,'gold');
+        if(!ready)el('p','Glasovanje ni nastavljeno (config.js).');
+      }
+      el('div');sure('Uredi imena (izbriše vnose)',()=>go({phase:'setup'}));
+    }
+  }else if(S.phase==='lobby'){
+    el('h1','Poskenirajte za glas ljudstva');
+    qr(app);
+    const count=el('p','Prijavljeni: –');
+    const poll=async()=>{if(!count.isConnected)return;try{const v=Object.values(await getVoters());count.textContent='Prijavljeni: '+(v.map(x=>x.name).join(', ')||'še nihče')}catch(e){count.textContent='Ni povezave z bazo.'}setTimeout(poll,1000)};
+    poll();
+    btn('Začni igro',()=>turn(rand(S.names)),app,'gold');
+    el('div');btn('Glasovalci',manage,app,'small');
+  }else if(voting){
+    el('h1','Glas ljudstva: glasujte na telefonih!');
+    el('h1',String(Math.ceil(voting.left))).id='t';
+    const v=voting;
+    const b=btn(v.paused?'▶':'⏸',()=>{v.paused=!v.paused;render()});b.setAttribute('aria-label',v.paused?'Nadaljuj':'Pavza');
+    const cols=el('div',null,app,'cols');
+    if(v.paused)qr(el('div',null,cols));
+    el('ul',null,cols,'list').id='who';
+    btn('Glasovalci',manage,app,'small');
+    paint();
+  }else if(S.phase==='turn'){
+    const santa=S.pairs[S.current];
+    if(S.answer){
+      el('p',S.current+', tvoj skrivni Božiček je …');
+      el('h1','🎅 '+santa+'!');
+      btn(S.played.length===S.names.length?'Konec':'Naprej',next,app,'gold');
+    }else{
+      el('h1',S.current+', kdo je tvoj skrivni Božiček?');
+      const options=S.names.filter(n=>n!==S.current&&!S.revealed.includes(n));
+      const shown=options.filter(n=>!S.hidden.includes(n)&&n!==S.missed);
+      el('p',S.missed?'Napačno: '+S.missed+'. Še en poskus.':'Imaš dva poskusa.');
+      if(S.poll){const total=Object.values(S.poll).reduce((a,b)=>a+b,0);
+        if(!total)el('p','Brez glasov.');
+        else Object.entries(S.poll).filter(([n])=>shown.includes(n)).sort((a,b)=>b[1]-a[1]).forEach(([n,v])=>{const r=el('div',null,app,'row');el('span',n,r);el('i',null,r).style.width=(v/total*50)+'%';el('b',Math.round(v/total*100)+' %',r)})}
+      const g=grid();
+      let chosen=null;const picks=[];
+      shown.forEach(n=>picks.push(btn(n,e=>{chosen=n;picks.forEach(b=>b.classList.remove('gold'));e.target.classList.add('gold');final.disabled=false},g)));
+      const half=btn('Polovička',()=>{
+        const wrong=shuffle(options.filter(n=>n!==santa&&n!==S.missed));
+        go({halved:true,hidden:wrong.slice(0,Math.floor((options.length-(S.missed?1:0))/2))});
+      });
+      half.disabled=S.halved||shown.length<2;
+      el('span',' ');
+      if(ready&&S.pin){const poll=btn('Glas ljudstva',()=>ask(shown));poll.disabled=S.asked||shown.length<2;el('span',' ')}
+      const final=btn('Zadnji odgovor',()=>{if(chosen===santa||S.missed)return reveal();go({missed:chosen})});final.disabled=!chosen;
+    }
+    if(ready&&S.pin){el('div');btn('Pridruži se',join,app,'small');btn('Glasovalci',manage,app,'small')}
+    el('div');sure('Začni igro znova',()=>go({phase:'entry',...fresh()}));
+  }else if(S.phase==='jump'){
+    el('h1','Veriga se je sklenila!');
+    el('p','Naključno izbrano ime: '+S.current);
+    btn('Nadaljuj',()=>turn(S.current),app,'gold');
+  }else{
+    el('h1','🎄 Vsi skrivni Božički so razkriti!');
+    sure('Igraj znova z istimi pari',()=>go({phase:'entry',...fresh()}));
+    sure('Novo leto, nova imena',()=>go({phase:'setup',pairs:{},pin:null,...fresh()}));
+  }
+}
+// a vote cut off by closing the window can be started again
+if(S.asked&&!S.poll)S.asked=false;
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glas ljudstva</title>
+<style>
+body{margin:0;background:#10163a;color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:1.2em}
+h1{color:#ffd45c;font-size:1.6rem}
+button,input{font:inherit;font-size:1.3rem;display:block;width:100%;max-width:22em;margin:.6em auto;padding:.7em;border-radius:999px;border:2px solid #7f8cff;box-sizing:border-box;text-align:center}
+button{background:#202a6b;color:#fff}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="config.js"></script>
+<script>
+const app=document.getElementById('app');
+let pin=new URLSearchParams(location.search).get('pin'),me,round=null,voted=null,until=0,shown='';
+try{me=localStorage.getItem('voter')}catch(e){}
+if(!me){me='v'+Math.random().toString(36).slice(2,10);try{localStorage.setItem('voter',me)}catch(e){}}
+const url=p=>DB_URL+'/games/'+pin+'/'+p+'.json';
+async function db(p,method='GET',body){const r=await fetch(url(p),{method,body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw new Error(r.status);return r.json()}
+function el(tag,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;app.appendChild(e);return e}
+function show(key,draw){if(key===shown)return;shown=key;app.textContent='';draw()}
+function ask(){show('pin',()=>{el('h1','Vpiši PIN');const i=el('input');i.inputMode='numeric';i.setAttribute('aria-label','PIN');el('button','Pridruži se').onclick=()=>{if(/^\d{4}$/.test(i.value.trim())){pin=i.value.trim();join()}}})}
+async function join(){try{await db('players/'+me,'PUT',true)}catch(e){shown='';show('err',()=>{el('h1','Povezava ni uspela.');el('button','Poskusi znova').onclick=join});return}tick()}
+async function tick(){
+  try{
+    const r=await db('round');
+    if(r&&r.open){
+      if(!round||round.id!==r.id){round=r;voted=null;until=Date.now()+20000}
+      const left=Math.ceil((until-Date.now())/1000);
+      if(voted)show('done'+r.id,()=>{el('h1','Glas oddan: '+voted)});
+      else if(left>0){
+        show('q'+r.id,()=>{el('h1','Kdo je skrivni Božiček za: '+r.player+'?');el('p').id='t';
+          r.options.forEach(n=>el('button',n).onclick=async()=>{try{await db('votes/'+r.id+'/'+me,'PUT',n);voted=n;shown=''}catch(e){alert('Glas ni bil oddan, poskusi znova.')}})});
+        const t=document.getElementById('t');if(t)t.textContent=left+' s';
+      }else show('late'+r.id,()=>el('h1','Čas je potekel.'));
+    }else show('wait',()=>{el('h1','Počakaj na glasovanje …');el('p','Pusti to stran odprto.')});
+  }catch(e){}
+  setTimeout(tick,1000);
+}
+if(/^\d{4}$/.test(pin||''))join();else ask();
+</script>
+</body>
+</html>
